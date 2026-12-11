@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Student Expense</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<link rel="stylesheet" href="style.css">
+</head><body><div class="wrap">
+
+<div id="auth" class="card">
+  <h1>Student Expense</h1><p class="mut">Track money smartly with AI.</p>
+  <form id="af">
+    <input id="an" placeholder="Name (sign up only)">
+    <input id="ae" type="email" placeholder="Email" required>
+    <input id="ap" type="password" placeholder="Password (6+ chars)" required>
+    <button type="submit" id="login">Log in</button>
+    <button type="button" class="ghost" id="signup">Create account</button>
+    <span id="aerr" class="exp"></span>
+  </form>
+</div>
+
+<div id="app" class="hide">
+  <header><h1>Student Expense</h1><div><span id="hi" class="mut"></span> <button class="ghost" id="out">Log out</button></div></header>
+  <div class="grid g4">
+    <div class="card"><div class="mut">Total Balance</div><div class="big" id="bal">₹0</div></div>
+    <div class="card"><div class="mut">Income (this month)</div><div class="big inc" id="inc">₹0</div></div>
+    <div class="card"><div class="mut">Expense (this month)</div><div class="big exp" id="exp">₹0</div></div>
+    <div class="card"><div class="mut">AI forecast: next month</div><div class="big" id="fc">₹0</div></div>
+  </div><br>
+  <div class="grid g2">
+    <div class="card"><h2>Income vs Expense</h2><canvas id="c1" height="120"></canvas></div>
+    <div class="card"><h2>Spending by category</h2><canvas id="c2"></canvas></div>
+  </div><br>
+
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+    <div class="card">
+      <h2>🎯 Monthly budget</h2>
+      <div id="btxt" class="mut"></div>
+      <div class="track"><div id="bbar" class="bar" style="width:0%"></div></div>
+      <div id="bmsg"></div>
+      <form id="bf">
+        <input id="blimit" type="number" min="0" step="1" placeholder="Set monthly limit ₹" required>
+        <button>Save budget</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>🐷 Savings goals</h2>
+      <div id="glist"></div>
+      <form id="gf">
+        <input id="gname" placeholder="Goal (e.g. New laptop)" required>
+        <input id="gtarget" type="number" min="1" placeholder="Target ₹" required>
+        <button>Add goal</button>
+      </form>
+    </div>
+  </div><br>
+
+  <div class="grid g2">
+    <div class="card"><h2>Add transaction</h2>
+      <form id="tf">
+        <select id="tt"><option value="expense">Expense</option><option value="income">Income</option></select>
+        <input id="tn" placeholder="e.g. Lunch at canteen" required>
+        <input id="ta" type="number" step="0.01" min="0.01" placeholder="Amount ₹" required>
+        <input id="td" type="date"><button>Add</button>
+      </form><p class="mut">Leave category empty: AI picks it for you.</p>
+      <table><thead><tr><th>Title</th><th>Category</th><th>Date</th><th>Amount</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+    <div class="card ai"><h2>✨ AI Insight</h2><div id="ins">Loading…</div><br><button class="ghost" id="ref">Refresh tips</button></div>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);let tok=localStorage.getItem('se_token'),charts={};
+const inr=n=>'₹'+Math.round(n).toLocaleString('en-IN');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(p,m='GET',b){
+  const r=await fetch('/api/'+p,{method:m,headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:b?JSON.stringify(b):undefined});
+  const d=await r.json();
+  if(r.status===401&&tok){logout();}
+  if(!r.ok)throw new Error(d.error||'Error');
+  return d;
+}
+function logout(){localStorage.clear();location.reload()}
+async function authGo(path){
+  try{const d=await api(path,'POST',{name:$('an').value,email:$('ae').value,password:$('ap').value});
+    tok=d.token;localStorage.setItem('se_token',tok);localStorage.setItem('se_name',d.name);start()}
+  catch(e){$('aerr').textContent=e.message}
+}
+$('af').onsubmit=e=>{e.preventDefault();authGo('login')};
+$('signup').onclick=()=>authGo('register');
+$('out').onclick=logout;
+
+function draw(id,cfg){charts[id]?.destroy();charts[id]=new Chart($(id),cfg)}
+
+async function loadBudget(spent){
+  const lim=(await api('budget')).amount;
+  $('blimit').value=lim||'';
+  const bar=$('bbar');
+  if(!lim){bar.style.width='0%';bar.className='bar';$('btxt').textContent='No budget set yet. Set a monthly limit below.';$('bmsg').textContent='';return}
+  const pct=Math.round(spent/lim*100);
+  bar.style.width=Math.min(pct,100)+'%';
+  bar.className='bar '+(pct>=100?'bad':pct>=80?'warn':'');
+  $('btxt').textContent=`${inr(spent)} spent of ${inr(lim)} (${pct}%)`;
+  $('bmsg').textContent=pct>=100?`🚨 Budget exceeded by ${inr(spent-lim)}!`
+    :pct>=80?`⚠️ You have used ${pct}% of your budget. Only ${inr(lim-spent)} left.`
+    :`✅ On track. ${inr(lim-spent)} left this month.`;
+  $('bmsg').className=pct>=100?'exp':pct>=80?'warnc':'inc';
+}
+
+async function loadGoals(){
+  const g=await api('goals');
+  $('glist').innerHTML=g.length?g.map(x=>{
+    const p=Math.min(100,Math.round(x.saved/x.target*100));
+    return `<div class="goal"><div class="row"><b>${esc(x.name)}</b><span class="mut">${inr(x.saved)} / ${inr(x.target)}</span></div>
+    <div class="track"><div class="bar ${p>=100?'done':''}" style="width:${p}%"></div></div>
+    <div class="row"><span class="mut">${p>=100?'🎉 Goal reached!':p+'% done'}</span>
+    <span><button class="sm2" onclick="addGoal(${x.id})">+ Add money</button> <button class="sm" onclick="delGoal(${x.id})">✕</button></span></div></div>`;
+  }).join(''):'<p class="mut">No goals yet. Add your first one below.</p>';
+}
+
+async function load(){
+  const s=await api('summary');
+  $('bal').textContent=inr(s.balance);$('inc').textContent=inr(s.monthIncome);
+  $('exp').textContent=inr(s.monthExpense);$('fc').textContent=inr(s.forecast);
+  draw('c1',{type:'bar',data:{labels:s.months,datasets:[{label:'Income',data:s.monthly.map(m=>m.income),backgroundColor:'#2563eb'},{label:'Expense',data:s.monthly.map(m=>m.expense),backgroundColor:'#38bdf8'}]}});
+  draw('c2',{type:'doughnut',data:{labels:Object.keys(s.byCat),datasets:[{data:Object.values(s.byCat),backgroundColor:['#2563eb','#38bdf8','#93c5fd','#6366f1','#f59e0b','#10b981','#ef4444','#9ca3af']}]}});
+  const t=await api('tx');
+  $('rows').innerHTML=t.map(x=>`<tr><td>${esc(x.title)}</td><td><span class="pill">${esc(x.category)}</span></td><td>${x.date}</td>
+   <td class="${x.type==='income'?'inc':'exp'}">${x.type==='income'?'+':'-'}${inr(x.amount)}</td><td><button class="sm" onclick="del(${x.id})">✕</button></td></tr>`).join('');
+  await loadBudget(s.monthExpense);
+  await loadGoals();
+}
+
+async function del(id){
+  if(!confirm('Are you sure you want to delete this transaction?'))return;
+  await api('tx/'+id,'DELETE');load();
+}
+async function delGoal(id){
+  if(!confirm('Are you sure you want to delete this goal?'))return;
+  await api('goals/'+id,'DELETE');loadGoals();
+}
+async function addGoal(id){
+  const v=prompt('How much do you want to add to this goal (₹)?');
+  if(v===null)return;
+  try{await api('goals/'+id+'/add','POST',{amount:Number(v)});loadGoals()}catch(e){alert(e.message)}
+}
+
+$('bf').onsubmit=async e=>{e.preventDefault();
+  try{await api('budget','PUT',{amount:Number($('blimit').value)});load()}catch(er){alert(er.message)}};
+$('gf').onsubmit=async e=>{e.preventDefault();
+  try{await api('goals','POST',{name:$('gname').value,target:Number($('gtarget').value)});e.target.reset();loadGoals()}catch(er){alert(er.message)}};
+
+async function tips(){$('ins').textContent='Thinking…';try{$('ins').textContent=(await api('insights','POST')).text}catch(e){$('ins').textContent=e.message}}
+$('ref').onclick=tips;
+$('tf').onsubmit=async e=>{e.preventDefault();
+  try{await api('tx','POST',{type:$('tt').value,title:$('tn').value,amount:+$('ta').value,date:$('td').value||undefined});
+    e.target.reset();load();tips()}catch(er){alert(er.message)}};
+
+function start(){
+  if(!tok)return;
+  $('auth').classList.add('hide');$('app').classList.remove('hide');
+  $('hi').textContent='Hi, '+(localStorage.getItem('se_name')||'');
+  load();tips();
+}
+start();
+</script></div></body></html>
